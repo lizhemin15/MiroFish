@@ -27,6 +27,14 @@ class LLMClient:
         if not self.api_key:
             raise ValueError("LLM_API_KEY 未配置")
         
+        # Normalize base_url: ensure it ends with /v1 for OpenAI-compatible APIs
+        # The OpenAI SDK constructs URLs as {base_url}/chat/completions,
+        # so base_url must include the /v1 prefix if the API requires it.
+        if self.base_url:
+            self.base_url = self.base_url.rstrip('/')
+            if not self.base_url.endswith('/v1'):
+                self.base_url += '/v1'
+        
         self.client = OpenAI(
             api_key=self.api_key,
             base_url=self.base_url
@@ -62,7 +70,24 @@ class LLMClient:
             kwargs["response_format"] = response_format
         
         response = self.client.chat.completions.create(**kwargs)
-        content = response.choices[0].message.content
+        
+        # Robust parsing: handle both OpenAI SDK response objects and raw dict responses
+        if hasattr(response, 'choices'):
+            # Standard OpenAI SDK response object
+            content = response.choices[0].message.content
+        elif isinstance(response, dict):
+            # Some custom endpoints return a plain dict
+            content = response["choices"][0]["message"]["content"]
+        elif isinstance(response, str):
+            # Raw string response — try to parse as JSON
+            try:
+                parsed = json.loads(response)
+                content = parsed["choices"][0]["message"]["content"]
+            except (json.JSONDecodeError, KeyError) as e:
+                raise ValueError(f"无法解析LLM响应: {response[:200]}... 错误: {e}")
+        else:
+            raise ValueError(f"未知的LLM响应类型: {type(response)}")
+        
         # 部分模型（如MiniMax M2.5）会在content中包含<think>思考内容，需要移除
         content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
         return content
@@ -100,4 +125,3 @@ class LLMClient:
             return json.loads(cleaned_response)
         except json.JSONDecodeError:
             raise ValueError(f"LLM返回的JSON格式无效: {cleaned_response}")
-
